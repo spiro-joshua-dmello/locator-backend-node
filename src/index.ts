@@ -134,13 +134,18 @@ const tParamsDefaultersLocationLive = t.Object({
       try {
         const {
           data: {
-            locationLatitude: lat,
-            locationLongitude: lon,
+            model,
+            locationLatitude,
+            locationLongitude,
             lastUpdatedTime: timestamp,
           },
         } = await iotClient.get<VehicleInfoResponse>(
           `/api/v1/postgresql/vehicles/vehicleInfoById/${vrn}`
         );
+        const lat =
+          model === "Ekon" ? locationLatitude / 1000000 : locationLatitude;
+        const lon =
+          model === "Ekon" ? locationLongitude / 1000000 : locationLongitude;
         return { data: { lat, lon, timestamp } };
       } catch (error) {
         set.status = 500;
