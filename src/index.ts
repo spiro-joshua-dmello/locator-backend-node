@@ -1,13 +1,17 @@
 import { Elysia, t } from "elysia";
-import { staticPlugin } from "@elysiajs/static";
 import { Logestic } from "logestic";
 import { createClient } from "@clickhouse/client";
+//
+import { type VehicleInfoResponse, iotClient } from "./iot-client.ts";
 
 if (
   !process.env.DB_URL ||
   !process.env.DB_AUTH_USERNAME ||
   !process.env.DB_AUTH_PASSWORD ||
-  !process.env.DB_NAME
+  !process.env.DB_NAME ||
+  !process.env.IOT_BACKEND_ENDPOINT ||
+  !process.env.IOT_BACKEND_USERNAME ||
+  !process.env.IOT_BACKEND_PASSWORD
 ) {
   throw new Error("Please provide all the required environment variables");
 }
@@ -35,13 +39,19 @@ const tQueryDefaultersList = t.Object({
 });
 
 const tParamsDefaultersLocationFrequent = t.Object({
-  deviceId: t.String({
+  vrn: t.String({
     error: "invalid vehicle number",
   }),
 });
 
 const tParamsDefaultersLocationParking = t.Object({
-  deviceId: t.String({
+  vrn: t.String({
+    error: "invalid vehicle number",
+  }),
+});
+
+const tParamsDefaultersLocationLive = t.Object({
+  vrn: t.String({
     error: "invalid vehicle number",
   }),
 });
@@ -55,8 +65,6 @@ const tParamsDefaultersLocationParking = t.Object({
       return { error: error.message };
     }
   });
-
-  app.use(staticPlugin({ prefix: "/", indexHTML: true }));
 
   app.get("/health", () => "OK");
 
@@ -85,12 +93,12 @@ const tParamsDefaultersLocationParking = t.Object({
   );
 
   app.get(
-    "/defaulters/location/parking/:deviceId",
+    "/defaulters/location/parking/:vrn",
     async ({ params, set }) => {
-      const { deviceId } = params;
+      const { vrn } = params;
       const results = await clickhouse.query({
-        query: `SELECT centroid_latitude AS lat, centroid_longitude AS lon, latest_time AS timestamp FROM file('/var/lib/clickhouse/user_files/maps/home-location/*.csv', CSVWithNames) WHERE vcu_id = {deviceId:Int64}`,
-        query_params: { deviceId: deviceId },
+        query: `SELECT centroid_latitude AS lat, centroid_longitude AS lon, latest_time AS timestamp FROM file('/var/lib/clickhouse/user_files/maps/home-location/*.csv', CSVWithNames) WHERE vehicle_number = {vrn:String}`,
+        query_params: { vrn: vrn },
         format: "JSONEachRow",
       });
       //
@@ -102,12 +110,12 @@ const tParamsDefaultersLocationParking = t.Object({
   );
 
   app.get(
-    "/defaulters/location/frequent/:deviceId",
+    "/defaulters/location/frequent/:vrn",
     async ({ params, set }) => {
-      const { deviceId } = params;
+      const { vrn } = params;
       const results = await clickhouse.query({
-        query: `SELECT centroid_latitude AS lat, centroid_longitude AS lon, latest_time AS timestamp FROM file('/var/lib/clickhouse/user_files/maps/parking-location/*.csv', CSVWithNames) WHERE vcu_id = {deviceId:Int64}`,
-        query_params: { deviceId: deviceId },
+        query: `SELECT centroid_latitude AS lat, centroid_longitude AS lon, latest_time AS timestamp FROM file('/var/lib/clickhouse/user_files/maps/parking-location/*.csv', CSVWithNames) WHERE vehicle_number = {vrn:String}`,
+        query_params: { vrn: vrn },
         format: "JSONEachRow",
       });
       //
@@ -116,6 +124,30 @@ const tParamsDefaultersLocationParking = t.Object({
       return { data: rows };
     },
     { params: tParamsDefaultersLocationParking }
+  );
+
+  app.get(
+    "/defaulters/location/live/:vrn",
+    async ({ params, set }) => {
+      const { vrn } = params;
+      set.headers["content-type"] = "application/json";
+      try {
+        const {
+          data: {
+            locationLatitude: lat,
+            locationLongitude: lon,
+            lastUpdatedTime: timestamp,
+          },
+        } = await iotClient.get<VehicleInfoResponse>(
+          `/api/v1/postgresql/vehicles/vehicleInfoById/${vrn}`
+        );
+        return { data: { lat, lon, timestamp } };
+      } catch (error) {
+        set.status = 500;
+        return { error: "Failed to get vehicle info" };
+      }
+    },
+    { params: tParamsDefaultersLocationLive }
   );
 
   console.log(`Server started successfully at: http://0.0.0.0:${PORT}`);
