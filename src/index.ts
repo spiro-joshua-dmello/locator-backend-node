@@ -76,7 +76,7 @@ const tParamsDefaultersLocationLive = t.Object({
         return { data: cache[country].data };
       } else {
         const results = await clickhouse.query({
-          query: `SELECT fleet_vehicle_number AS vrn, device_nc_val as vcuId, driver_nc_name AS driverName, driver_nc_phone AS driverPhoneNumber, default_no_of_days AS defaultDays, bill_day AS billDay FROM billings_defaulter JOIN vehicle_number_mapping ON billings_defaulter.fleet_vehicle_number = vehicle_number_mapping.vehicle_number WHERE defaulteras = 'Y' AND country_code = {country_code:String} AND bill_day = today() ORDER BY driver_nc_name;`,
+          query: `SELECT fleet_vehicle_number AS vrn, device_nc_val as vcuId, driver_nc_name AS driverName, driver_nc_phone AS driverPhoneNumber, default_no_of_days AS defaultDays, bill_day AS billDay FROM billings_defaulter JOIN vehicle_number_mapping ON billings_defaulter.fleet_vehicle_number = vehicle_number_mapping.vehicle_number WHERE defaulteras = 'Y' AND country_code = {country_code:String} AND bill_day = (SELECT MAX(bill_day) FROM billings_defaulter) ORDER BY driver_nc_name;`,
           query_params: {
             offset: 0,
             defaulteras: "Y",
@@ -148,6 +148,7 @@ const tParamsDefaultersLocationLive = t.Object({
           model === "Ekon" ? locationLongitude / 1000000 : locationLongitude;
         return { data: { lat, lon, timestamp } };
       } catch (error) {
+        // console.error(error.response.data);
         set.status = 500;
         return { error: "Failed to get vehicle info" };
       }
