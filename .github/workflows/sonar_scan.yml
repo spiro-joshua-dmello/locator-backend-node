@@ -1,0 +1,124 @@
+name: Sonarqube Integration
+on:
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  sonarqube:
+    runs-on: spiro-maps-sonarqube-runner
+    steps:
+      # Step 1: Checkout code
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      # Step 2: Set up Node.js
+      - name: Set up Node.js
+        uses: actions/setup-node@v3
+        with:
+          node-version: '18'
+
+      # Step 3: Cache Node.js modules
+      - name: Cache Node.js modules
+        uses: actions/cache@v3
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node-modules-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-node-modules-
+      # Step 4: Install dependencies
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      # Step 5: Run npm audit
+      - name: Run npm audit
+        run: |
+          npm audit --json > npm-audit-report.json || (echo "npm audit failed" && cat npm-audit-report.json)
+          cat npm-audit-report.json
+      # Step 6: Upload npm audit report as artifact
+      - name: Upload npm audit report as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-audit-report
+          path: npm-audit-report.json
+
+      # Step 7: Run npm test and generate coverage
+      - name: Run npm test and generate coverage
+        run: |
+          npm test -- --coverage
+        continue-on-error: true
+
+      # Step 9: Set up Java 21 on SonarQube Runner
+      - name: Set up Java 21 on SonarQube Runner
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      # Step 10: Install OWASP Dependency-Check
+      - name: Install OWASP Dependency-Check
+        run: |
+          wget https://github.com/jeremylong/DependencyCheck/releases/download/v11.1.0/dependency-check-11.1.0-release.zip
+          unzip dependency-check-11.1.0-release.zip
+          chmod +x dependency-check/bin/dependency-check.sh
+      # Step 11: Install Yarn
+      - name: Install Yarn
+        run: npm install -g yarn
+
+      # Step 12: Cache Dependency-Check Data
+      - name: Cache Dependency-Check Data
+        uses: actions/cache@v3
+        with:
+          path: dependency-check/data
+          key: ${{ runner.os }}-dependency-check-data
+          restore-keys: |
+            ${{ runner.os }}-dependency-check-data
+      # Step 13: Run Dependency-Check
+      - name: Run Dependency-Check
+        run: |
+          dependency-check/bin/dependency-check.sh \
+              --scan ./ \
+              --format ALL \
+              --project "Spiro-Maps-Locator-Backend" \
+              --out .  \
+              --data dependency-check/data \
+              --nvdApiKey ${{ secrets.NVD_API_KEY }} \
+              --nvdApiDelay 5000
+      # Step 14: Run Trivy Scan
+      - name: Run Trivy Scan
+        run: |
+          trivy fs ./ --format json --output trivy-report.json
+      # Step 15: Upload Trivy Report
+      - name: Upload Trivy Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-report
+          path: trivy-report.json
+
+      # Step 16: Install Trivy SonarQube Plugin
+      - name: Install Trivy SonarQube Plugin
+        run: |
+          trivy plugin install github.com/umax/trivy-plugin-sonarqube
+      # Step 17: List Installed Trivy Plugins
+      - name: List Installed Trivy Plugins
+        run: |
+          trivy plugin list
+      # Step 18: Generate SonarQube Report from Trivy JSON
+      - name: Generate SonarQube Report from Trivy JSON
+        run: |
+          trivy sonarqube trivy-report.json > sonar-report.json
+      # Step 19: Upload SonarQube Report
+      - name: Upload SonarQube Report
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonar-report
+          path: sonar-report.json
+
+      # Step 20: Official SonarQube Scan
+      - name: Official SonarQube Scan
+        uses: SonarSource/sonarqube-scan-action@v4.1.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: https://sonarqube.spiroiothub.com
+
+      
