@@ -76,7 +76,7 @@ const tParamsDefaultersLocationLive = t.Object({
         return { data: cache[country].data };
       } else {
         const results = await clickhouse.query({
-          query: `SELECT fleet_vehicle_number AS vrn, device_nc_val as vcuId, driver_nc_name AS driverName, driver_nc_phone AS driverPhoneNumber, default_no_of_days AS defaultDays, bill_day AS billDay FROM billings_defaulter JOIN vehicle_number_mapping ON billings_defaulter.fleet_vehicle_number = vehicle_number_mapping.vehicle_number WHERE defaulteras = 'Y' AND country_code = {country_code:String} AND bill_day = (SELECT MAX(bill_day) FROM billings_defaulter WHERE country_code = {country_code:String}) ORDER BY default_no_of_days;`,
+          query: `SELECT fleet_vehicle_number AS vrn, device_nc_val AS vcuId, driver_nc_name AS driverName, driver_nc_phone AS driverPhoneNumber, default_no_of_days AS defaultDays, bill_day AS billDay FROM ( SELECT fleet_vehicle_number, device_nc_val, driver_nc_name, driver_nc_phone, default_no_of_days, bill_day, defaulteras, ROW_NUMBER() OVER (PARTITION BY fleet_vehicle_number, country_code ORDER BY bill_day DESC) AS row_num FROM billings_defaulter JOIN vehicle_number_mapping ON billings_defaulter.fleet_vehicle_number = vehicle_number_mapping.vehicle_number WHERE country_code = {country_code:String} ) AS latest_bills WHERE row_num = 1 AND defaulteras = 'Y' ORDER BY bill_day DESC, default_no_of_days;`,
           query_params: {
             offset: 0,
             defaulteras: "Y",
