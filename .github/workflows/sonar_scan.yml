@@ -78,6 +78,7 @@ jobs:
         run: |
           dependency-check/bin/dependency-check.sh \
               --scan ./ \
+              --exclude node_modules \
               --format ALL \
               --project "Spiro-Maps-Locator-Backend" \
               --out .  \
