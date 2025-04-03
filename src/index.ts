@@ -56,6 +56,12 @@ const tParamsDefaultersLocationLive = t.Object({
   }),
 });
 
+const tParamsDefaultersMobilization = t.Object({
+  id: t.Number({
+    error: "invalid vehicle identifier format",
+  }),
+});
+
 //
 (async function run(app, PORT: number = 8080) {
   app.use(Logestic.preset("common"));
@@ -154,6 +160,44 @@ const tParamsDefaultersLocationLive = t.Object({
       }
     },
     { params: tParamsDefaultersLocationLive }
+  );
+
+  app.get(
+    "/defaulters/lock/:id",
+    async ({ params, set }) => {
+      const { id } = params;
+      set.headers["content-type"] = "application/json";
+      try {
+        const { data } = await iotClient.post<unknown>(
+          `/api/v2/vehicleImmobilization/immobilize/${id}`
+        );
+        return {};
+      } catch (error) {
+        // console.error(error.response.data);
+        set.status = 500;
+        return { error: `Failed to lock: ${id}` };
+      }
+    },
+    { params: tParamsDefaultersMobilization }
+  );
+
+  app.get(
+    "/defaulters/unlock/:id",
+    async ({ params, set }) => {
+      const { id } = params;
+      set.headers["content-type"] = "application/json";
+      try {
+        const { data } = await iotClient.get<unknown>(
+          `/api/v1/mobilogix/vehicles/mobilize/${id}`
+        );
+        return {};
+      } catch (error) {
+        // console.error(error.response.data);
+        set.status = 500;
+        return { error: `Failed to unlock: ${id}` };
+      }
+    },
+    { params: tParamsDefaultersMobilization }
   );
 
   console.log(`Server started successfully at: http://0.0.0.0:${PORT}`);
