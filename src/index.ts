@@ -1,20 +1,46 @@
-import { Elysia, t } from "elysia";
-import { Logestic } from "logestic";
+import { Elysia } from "elysia";
+import { cors } from "@elysiajs/cors";
+import { createPinoLogger } from "@bogeychan/elysia-logger";
 import { createClient } from "@clickhouse/client";
-//
-import { type VehicleInfoResponse, iotClient } from "./iot-client.ts";
+import { type ObjectBase, Tile38 } from "@iwpnd/tile38-ts";
+import { type VehicleInfoResponse, iotClient } from "@/iot-client.ts";
+import {
+  tQueryDefaultersList,
+  tParamsDefaultersLocationParking,
+  tParamsDefaultersLocationFrequent,
+  tParamsDefaultersLocationLive,
+  tParamsDefaultersMobilization,
+  fieldsToProperties,
+} from "@/utils.ts";
+import { type Point } from "geojson";
+
+const TTL = 1000 * 60 * 30; // 30 min
+// const TTL = 1000 * 5;
 
 if (
+  !process.env.VERIFICATION_CODE ||
   !process.env.DB_URL ||
   !process.env.DB_AUTH_USERNAME ||
   !process.env.DB_AUTH_PASSWORD ||
   !process.env.DB_NAME ||
+  !process.env.GEO_INDEXER_PATH ||
+  !process.env.GEO_INDEXER_PASSWORD ||
   !process.env.IOT_BACKEND_ENDPOINT ||
   !process.env.IOT_BACKEND_USERNAME ||
   !process.env.IOT_BACKEND_PASSWORD
 ) {
   throw new Error("Please provide all the required environment variables");
 }
+
+let cache: Record<string, { data: unknown; timestamp: number } | undefined> =
+  {};
+
+const log = createPinoLogger({});
+
+const app = new Elysia();
+
+// ⍿ middlewares
+app.use(cors()).use(log.into());
 
 const clickhouse = createClient({
   url: process.env.DB_URL,
@@ -23,49 +49,11 @@ const clickhouse = createClient({
   database: process.env.DB_NAME,
 });
 
-const TTL = 1000 * 60 * 30; // 30 min
-// const TTL = 1000 * 5;
-
-let cache: Record<string, { data: unknown; timestamp: number } | undefined> =
-  {};
-
-const tQueryDefaultersList = t.Object({
-  // TODO: Rewrite to enum (KE, RW, BJ, TG)
-  country: t.String({
-    minLength: 2,
-    maxLength: 2,
-    error: "invalid query parameter `country` in request",
-  }),
+const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
+  password: process.env.GEO_INDEXER_PASSWORD,
 });
 
-const tParamsDefaultersLocationFrequent = t.Object({
-  vrn: t.String({
-    error: "invalid vehicle number",
-  }),
-});
-
-const tParamsDefaultersLocationParking = t.Object({
-  vrn: t.String({
-    error: "invalid vehicle number",
-  }),
-});
-
-const tParamsDefaultersLocationLive = t.Object({
-  vrn: t.String({
-    error: "invalid vehicle number",
-  }),
-});
-
-const tParamsDefaultersMobilization = t.Object({
-  id: t.Number({
-    error: "invalid vehicle identifier format",
-  }),
-});
-
-//
 (async function run(app, PORT: number = 8080) {
-  app.use(Logestic.preset("common"));
-
   app.onError(({ code, error }) => {
     if (code === "VALIDATION") {
       return { error: error.message };
@@ -73,6 +61,12 @@ const tParamsDefaultersMobilization = t.Object({
   });
 
   app.get("/health", () => "OK");
+
+  app.get("/code-verification/:code", async ({ params, set }) => {
+    if (params.code === process.env.VERIFICATION_CODE) return { message: "Verified" };
+    set.status = 403;
+    return;
+  });
 
   app.get(
     "/defaulters",
@@ -82,7 +76,7 @@ const tParamsDefaultersMobilization = t.Object({
         return { data: cache[country].data };
       } else {
         const results = await clickhouse.query({
-          query: `SELECT vehicle_number AS vrn, device_nc_val AS vcuId, driverName, driverPhoneNumber, defaultDays, billDay FROM ( SELECT fleet_vehicle_number AS vrn, device_nc_val AS vcuId, driver_nc_name AS driverName, driver_nc_phone AS driverPhoneNumber, default_no_of_days AS defaultDays, bill_day AS billDay FROM ( SELECT fleet_vehicle_number, device_nc_val, driver_nc_name, driver_nc_phone, default_no_of_days, bill_day, defaulteras, ROW_NUMBER() OVER ( PARTITION BY fleet_vehicle_number, country_code ORDER BY bill_day DESC ) AS row_num FROM billings_defaulter JOIN vehicle_number_mapping ON billings_defaulter.fleet_vehicle_number = vehicle_number_mapping.vehicle_number WHERE country_code = {country_code:String} ) AS latest_bills WHERE row_num = 1 AND defaulteras = 'Y' ORDER BY bill_day DESC, default_no_of_days ) AS defaulters RIGHT JOIN vehicle_number_mapping ON defaulters.vrn = vehicle_number_mapping.vehicle_number WHERE vehicle_number IS NOT NULL AND device_nc_val IS NOT NULL;`,
+          query: `SELECT fleet_vehicle_number AS vrn, device_nc_val AS vcuId, driver_nc_name AS driverName, driver_nc_phone AS driverPhoneNumber, default_no_of_days AS defaultDays, bill_day AS billDay FROM ( SELECT fleet_vehicle_number, device_nc_val, driver_nc_name, driver_nc_phone, default_no_of_days, bill_day, defaulteras, ROW_NUMBER() OVER (PARTITION BY fleet_vehicle_number, country_code ORDER BY bill_day DESC) AS row_num FROM billings_defaulter JOIN vehicle_number_mapping ON billings_defaulter.fleet_vehicle_number = vehicle_number_mapping.vehicle_number WHERE country_code = {country_code:String} ) AS latest_bills WHERE row_num = 1 AND defaulteras = 'Y' ORDER BY bill_day DESC, default_no_of_days;`,
           query_params: {
             offset: 0,
             defaulteras: "Y",
@@ -200,7 +194,47 @@ const tParamsDefaultersMobilization = t.Object({
     { params: tParamsDefaultersMobilization }
   );
 
-  console.log(`Server started successfully at: http://0.0.0.0:${PORT}`);
+  app.get("/assets/vehicle/:id", async ({ params, set }) => {
+    try {
+      const { objects, fields } = await geoIndexerClient
+        .scan("assets:vehicle")
+        .wherein("vehicle_no", [params.id])
+        .limit(1)
+        .asObjects();
+      const { id, object, fields: v } = objects[0];
+      const [lon, lat] = (object as Point).coordinates;
+      const data = Object.assign(
+        { lon, lat, vcu_id: id },
+        fieldsToProperties(fields || [], v || [])
+      );
+      return { data };
+    } catch (error) {
+      set.status = 500;
+      return { error: "Failed to get vehicle!" };
+    }
+  });
+
+  app.get("/assets/battery/:id", async ({ params, set }) => {
+    try {
+      const { objects, fields } = await geoIndexerClient
+        .scan("assets:battery")
+        .wherein("bms_id", [params.id])
+        .limit(1)
+        .asObjects();
+      const { id, object, fields: v } = objects[0];
+      const [lon, lat] = (object as Point).coordinates;
+      const data = Object.assign(
+        { lon, lat, vcu_id: id },
+        fieldsToProperties(fields || [], v || [])
+      );
+      return { data };
+    } catch (error) {
+      set.status = 500;
+      return { error: "Failed to get battery!" };
+    }
+  });
+
+  log.info(`[x] Server started successfully at: http://127.0.0.1:${PORT}`);
 
   app.listen(PORT);
-})(new Elysia());
+})(app);

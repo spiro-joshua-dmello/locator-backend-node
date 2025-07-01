@@ -9,14 +9,17 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@bogeychan/elysia-logger": "^0.1.8",
     "@clickhouse/client": "^1.8.1",
+    "@elysiajs/cors": "^1.3.3",
+    "@iwpnd/tile38-ts": "^2.4.4",
     "axios": "^1.7.9",
     "elysia": "latest",
-    "jwt-decode": "^4.0.0",
-    "logestic": "^1.2.4"
+    "jwt-decode": "^4.0.0"
   },
   "devDependencies": {
-    "bun-types": "latest"
+    "bun-types": "latest",
+    "geojson": "^0.5.0"
   },
   "module": "src/index.js"
 }
