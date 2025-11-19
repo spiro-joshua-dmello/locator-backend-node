@@ -3,7 +3,7 @@ import { cors } from "@elysiajs/cors";
 import { createPinoLogger } from "@bogeychan/elysia-logger";
 import { createClient } from "@clickhouse/client";
 import { type ObjectBase, Tile38 } from "@iwpnd/tile38-ts";
-import { type VehicleInfoResponse, iotClient } from "@/iot-client.ts";
+import { BatteryInfoResponse, type VehicleInfoResponse, iotClient } from "@/iot-client.ts";
 import {
   tQueryDefaultersList,
   tParamsDefaultersLocationParking,
@@ -142,10 +142,8 @@ const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
         } = await iotClient.get<VehicleInfoResponse>(
           `/api/v1/postgresql/vehicles/vehicleInfoById/${vrn}`
         );
-        const lat =
-          model === "Ekon" ? locationLatitude / 1000000 : locationLatitude;
-        const lon =
-          model === "Ekon" ? locationLongitude / 1000000 : locationLongitude;
+        const lat = locationLatitude;
+        const lon = locationLongitude;
         return { data: { lat, lon, timestamp } };
       } catch (error) {
         // console.error(error.response.data);
@@ -194,45 +192,157 @@ const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
     { params: tParamsDefaultersMobilization }
   );
 
-  app.get("/assets/vehicle/:id", async ({ params, set }) => {
-    try {
+app.get("/assets/vehicle/:id", async ({ params, set }) => {
+  const { id } = params;
+  set.headers["content-type"] = "application/json";
+
+  try {
+      //
+      // 1️⃣ Try primary source: IoT/PostgreSQL
+      //
+      let pgLat = null;
+      let pgLon = null;
+  
+      try {
+        const {data} = await iotClient.get(`/api/v1/postgresql/vehicles/vehicleInfoById/${id}`);
+  
+        pgLat = data.locationLatitude;
+        pgLon = data.locationLongitude;
+  
+        // Check if PG data is valid (non-null, non-zero)
+        const hasValidPG = pgLat !== null && pgLon !== null && pgLat !== undefined && pgLon !== undefined && !(pgLat === 0 || pgLon === 0);
+  
+        if (hasValidPG) {
+        return {
+          data: {
+            lat: pgLat,
+            lon: pgLon,
+            timestamp:data.lastUpdatedTime,
+            vcu_id: data.vcu_id,
+            bms_id: data.bmsId,
+            country: data.country,
+            gpsReceiveTime: data.gpsReceiveTime,
+            imeino: data.imeino,
+            immobilization: data.immobilization,
+            iot_status: data.iotStatus,
+            last_updated_time: data.lastUpdatedTime,
+            model: data.model,
+            status: data.status,
+            total_distance_driven: data.totalDistanceDriven,
+            vehicle_no: data.vehicleNo,
+            
+          },
+        }}    
+      } catch {console.log("PG fetch failed, falling back to Tile38")}
+
+
+      // 2️⃣ Fallback to Tile38
+    
       const { objects, fields } = await geoIndexerClient
         .scan("assets:vehicle")
-        .wherein("vehicle_no", [params.id])
+        .wherein("vehicle_no", [id])
         .limit(1)
         .asObjects();
-      const { id, object, fields: v } = objects[0];
+  
+      if (!objects || objects.length === 0) {
+        set.status = 404;
+        return { error: "No data found" };
+      }
+  
+      const { id: vcu_id, object, fields: v } = objects[0];
       const [lon, lat] = (object as Point).coordinates;
       const data = Object.assign(
-        { lon, lat, vcu_id: id },
-        fieldsToProperties(fields || [], v || [])
-      );
-      return { data };
-    } catch (error) {
-      set.status = 500;
-      return { error: "Failed to get vehicle!" };
-    }
-  });
+          { lon, lat, vcu_id: id },
+          fieldsToProperties(fields || [], v || [])
+        );
+  
+      return {data}
 
-  app.get("/assets/battery/:id", async ({ params, set }) => {
-    try {
-      const { objects, fields } = await geoIndexerClient
-        .scan("assets:battery")
-        .wherein("bms_id", [params.id])
-        .limit(1)
-        .asObjects();
-      const { id, object, fields: v } = objects[0];
-      const [lon, lat] = (object as Point).coordinates;
-      const data = Object.assign(
-        { lon, lat, vcu_id: id },
-        fieldsToProperties(fields || [], v || [])
-      );
-      return { data };
-    } catch (error) {
+  } catch (error) {
+      console.log("Error:", error);
       set.status = 500;
-      return { error: "Failed to get battery!" };
+      return { error: "Failed to fetch vehicle location" };
+  }
+});
+
+app.get("/assets/battery/:id", async ({ params, set }) => {
+  const { id } = params;
+  set.headers["content-type"] = "application/json";
+
+  try {
+    //
+    // 1️⃣ Try IoT source first
+    //
+    let lat, lon, timestamp;
+    let iotData = null;
+
+    try {
+      const { data } = await iotClient.get(
+        `/api/v1/battery/batteryInfo/${id}`
+      );
+
+      lat = data.latitude;
+      lon = data.longitude;
+      timestamp = data.lastUpdatedTime;
+
+      const valid = lat && lon && lat !== 0 && lon !== 0;
+
+      if (valid) {
+        // IoT fields only for IoT source
+        iotData = {
+          lat,
+          lon,
+          timestamp,
+          bms_id: data.bms_id,
+          vcu_id: data.vcu_id,
+          country:data.country,
+          soc: data.soc,
+          soh: data.soh,
+          battery_status: data.status,
+          manufacture_name:data.manufactureName,
+          type:data.type,
+          working_status:data.workingStatus || null,
+        };
+      }
+    } catch {}
+
+    // If IoT has valid data → return it
+    if (iotData) {
+      return { data: { ...iotData} };
     }
-  });
+
+    //
+    // 2️⃣ Fallback to Tile38
+    //
+    const { objects, fields } = await geoIndexerClient
+      .scan("assets:battery")
+      .wherein("bms_id", [id])
+      .limit(1)
+      .asObjects();
+
+    if (!objects?.length) {
+      set.status = 404;
+      return { error: "No data found" };
+    }
+
+    const { object, fields: v } = objects[0];
+    const [lon2, lat2] = (object as Point).coordinates;
+
+    return {
+      data: {
+        lat: lat2,
+        lon: lon2,
+        ...fieldsToProperties(fields || [], v || []),
+      },
+    };
+
+  } catch (error) {
+    console.log("Error:", error);
+    set.status = 500;
+    return { error: "Failed to get battery info" };
+  }
+});
+
 
   log.info(`[x] Server started successfully at: http://127.0.0.1:${PORT}`);
 

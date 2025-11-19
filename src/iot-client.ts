@@ -39,6 +39,82 @@ type VehicleInfoResponse = {
   averageSpeed: unknown;
 };
 
+type BatteryInfoResponse = {
+  country: string;
+  bmsId: string;
+  status: string;
+  lastUpdatedTime: string; // ISO date string
+  batterySoftwareVersion: string;
+  current: number;
+  cycleCount: number;
+  insideBike: string | null;
+  latitude: number;
+  longitude: number;
+  soc: number;
+  soh: number;
+  temperatureCell1: number;
+  temperatureCell2: number;
+  voltage: number;
+  chemId: string;
+  fullChargeCapacity: number;
+  manufactureDate: string;
+  manufactureName: string;
+  batteryName: string;
+  ratedCapacity: number;
+  ratedVoltage: number;
+  remainingCapacity: number;
+  temperatureCell3: number;
+  temperatureChargeMos: number;
+  temperatureDischargeMos: number;
+  temperaturePcb: number;
+  temperaturePreCharge: number;
+  temperaturePreStart: number;
+  bmsBarCode: string;
+  deviceTime: number;
+  dtuVersion: string;
+  gnssSatelliteUsedCount: number;
+  gprsApn: string;
+  gprsTotalDataUsed: number;
+  gpsStatus: number;
+  gsmSignalStrength: number;
+  historyMaxCellVoltage: number;
+  historyMaxChargeCurrent: number;
+  historyMaxDischargeCurrent: number;
+  historyMaxTemperature: number;
+  historyMinCellVoltage: number;
+  historyMinTemperature: number;
+  iccidNo: string;
+  imei: number;
+  iotTemperature: number;
+  locationSpeed: number;
+  statusChargeMosfetStatus: number;
+  statusChargerConnectionStatus: number;
+  statusChargerIdentifyStatus: number;
+  statusCycleCount: number;
+  statusDischargeMosfetStatus: number;
+  statusHighestCellTemperature: number;
+  statusLowestCellTemperature: number;
+  statusMosfetTemperature: number;
+  statusPackVoltage: number;
+  statusPreChargeCircuitStatus: number;
+  statusPreDischargeCircuitStatus: number;
+  statusPreStartTemperature: number;
+  statusRealLightStatus: number;
+  statusRealtimeCurrent: number;
+  statusSoc: number;
+  statusSoh: number;
+  statusUsbPowerStatus: number;
+  deploymentStatus: string | null;
+  deploymentDate: string | null;
+  brandName: string | null;
+  comments: string | null;
+  msisdn: number;
+  aerisDeviceId: number;
+  serverApiPort: number;
+  workingStatus: string | null;
+  simStatus: string;
+};
+
 const iotClient = axios.create({
   baseURL: process.env.IOT_BACKEND_ENDPOINT,
 });
@@ -84,4 +160,4 @@ iotClient.interceptors.request.use(async (config) => {
   return config;
 });
 
-export { type VehicleInfoResponse, iotClient };
+export { type VehicleInfoResponse, type BatteryInfoResponse, iotClient };
