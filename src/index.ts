@@ -2,8 +2,12 @@ import { Elysia } from "elysia";
 import { cors } from "@elysiajs/cors";
 import { createPinoLogger } from "@bogeychan/elysia-logger";
 import { createClient } from "@clickhouse/client";
-import { type ObjectBase, Tile38 } from "@iwpnd/tile38-ts";
-import { type VehicleInfoResponse, iotClient } from "@/iot-client.ts";
+import { Tile38 } from "@iwpnd/tile38-ts";
+import {
+  type BatteryInfoResponse,
+  type VehicleInfoResponse,
+  iotClient,
+} from "@/iot-client.ts";
 import {
   tQueryDefaultersList,
   tParamsDefaultersLocationParking,
@@ -63,7 +67,8 @@ const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
   app.get("/health", () => "OK");
 
   app.get("/code-verification/:code", async ({ params, set }) => {
-    if (params.code === process.env.VERIFICATION_CODE) return { message: "Verified" };
+    if (params.code === process.env.VERIFICATION_CODE)
+      return { message: "Verified" };
     set.status = 403;
     return;
   });
@@ -142,10 +147,8 @@ const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
         } = await iotClient.get<VehicleInfoResponse>(
           `/api/v1/postgresql/vehicles/vehicleInfoById/${vrn}`
         );
-        const lat =
-          model === "Ekon" ? locationLatitude / 1000000 : locationLatitude;
-        const lon =
-          model === "Ekon" ? locationLongitude / 1000000 : locationLongitude;
+        const lat = locationLatitude;
+        const lon = locationLongitude;
         return { data: { lat, lon, timestamp } };
       } catch (error) {
         // console.error(error.response.data);
@@ -196,41 +199,107 @@ const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
 
   app.get("/assets/vehicle/:id", async ({ params, set }) => {
     try {
+      // Try getting vehicle details from IOT API
+      try {
+        const { data: responseData } = await iotClient.get<VehicleInfoResponse>(
+          `/api/v1/postgresql/vehicles/vehicleInfoById/${params.id}`
+        );
+        const isEkon =
+          responseData.model === "Ekon" && responseData.country === "Uganda";
+        const data = {
+          lat: Number(responseData.locationLatitude) * (isEkon ? 1000000 : 1),
+          lon: Number(responseData.locationLongitude) * (isEkon ? 1000000 : 1),
+          timestamp: responseData.lastUpdatedTime,
+          vcu_id: responseData.imeino,
+          bms_id: responseData.bmsId,
+          boot_status: responseData.bootStatus,
+          country: responseData.country,
+          gps_receive_time: responseData.gpsReceiveTime,
+          imeino: responseData.imeino,
+          immobilization: responseData.immobilization,
+          iot_status: responseData.iotStatus,
+          last_updated_time: responseData.lastUpdatedTime,
+          location_speed: responseData.locationSpeed,
+          model: responseData.model,
+          status: responseData.status,
+          total_distance_driven: responseData.totalDistanceDriven,
+          vehicle_no: responseData.vehicleNo,
+        };
+        if (data.lat && data.lon) {
+          return { data };
+        }
+      } catch {}
+      // Fallback to geo-indexer service
       const { objects, fields } = await geoIndexerClient
         .scan("assets:vehicle")
         .wherein("vehicle_no", [params.id])
         .limit(1)
         .asObjects();
+      if (!objects || objects.length === 0) {
+        set.status = 404;
+        return { error: "No data found" };
+      }
       const { id, object, fields: v } = objects[0];
       const [lon, lat] = (object as Point).coordinates;
-      const data = Object.assign(
-        { lon, lat, vcu_id: id },
-        fieldsToProperties(fields || [], v || [])
-      );
-      return { data };
+      return {
+        data: {
+          lon,
+          lat,
+          vcu_id: Number(id),
+          ...fieldsToProperties(fields || [], v || []),
+        },
+      };
     } catch (error) {
+      console.log("Error:", error);
       set.status = 500;
-      return { error: "Failed to get vehicle!" };
+      return { error: "Failed to fetch vehicle location" };
     }
   });
 
   app.get("/assets/battery/:id", async ({ params, set }) => {
     try {
+      // Try getting battery details from IOT API
+      try {
+        const { data: responseData } = await iotClient.get<BatteryInfoResponse>(
+          `/api/v1/battery/batteryInfo/${params.id}`
+        );
+        const data = {
+          lat: responseData.latitude,
+          lon: responseData.longitude,
+          bms_id: responseData.bmsId,
+          country: responseData.country,
+          imei: responseData.imei,
+          last_updated_time: responseData.lastUpdatedTime,
+          manufacture_name: responseData.manufactureName,
+          soc: responseData.soc,
+          soh: responseData.soh,
+          status: responseData.status,
+          type: null,
+          working_status: responseData.workingStatus || null,
+        };
+        if (data.lat && data.lon) {
+          return { data };
+        }
+      } catch {}
+      // Fallback to geo-indexer service
       const { objects, fields } = await geoIndexerClient
         .scan("assets:battery")
         .wherein("bms_id", [params.id])
         .limit(1)
         .asObjects();
-      const { id, object, fields: v } = objects[0];
+      if (!objects || objects.length === 0) {
+        set.status = 404;
+        return { error: "No data found" };
+      }
+      const { object, fields: v } = objects[0];
       const [lon, lat] = (object as Point).coordinates;
-      const data = Object.assign(
-        { lon, lat, vcu_id: id },
-        fieldsToProperties(fields || [], v || [])
-      );
-      return { data };
+      return {
+        data: { lat, lon, ...fieldsToProperties(fields || [], v || []) },
+      };
     } catch (error) {
+      console.log("Error:", error);
       set.status = 500;
-      return { error: "Failed to get battery!" };
+      return { error: "Failed to get battery info" };
     }
   });
 
