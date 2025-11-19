@@ -27,16 +27,23 @@ type VehicleInfoResponse = {
   mode: string;
   motorSpeed: number;
   motorTemp: number;
-  brakeMark: number;
-  gear: number;
-  controllerCurrent: number;
+  brakeMark: null | number;
+  gear: string;
+  controllerCurrent: null | number;
   controllerTemp: number;
   bikeStatus: string;
   sideStandMark: number;
   speed: number;
   odometer: number;
-  engineStatus: string;
+  engineStatus: null | string;
   averageSpeed: unknown;
+  locationTimestamp: null | string;
+  modelVersion: null | string;
+  throttle: string;
+  manufactureName: string;
+  rpm: null | number;
+  motorLockStatus: null | string;
+  iotDeviceType: null | string;
 };
 
 type BatteryInfoResponse = {
