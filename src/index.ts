@@ -204,11 +204,14 @@ const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
         const { data: responseData } = await iotClient.get<VehicleInfoResponse>(
           `/api/v1/postgresql/vehicles/vehicleInfoById/${params.id}`
         );
-        const isEkon =
-          responseData.model === "Ekon" && responseData.country === "Uganda";
+        console.log({responseData});
+        const isTrackmate = responseData.iotDeviceType === "TRAKMATE";
         const data = {
-          lat: Number(responseData.locationLatitude) * (isEkon ? 1000000 : 1),
-          lon: Number(responseData.locationLongitude) * (isEkon ? 1000000 : 1),
+          lat:
+            Number(responseData.locationLatitude) * (isTrackmate ? 1000000 : 1),
+          lon:
+            Number(responseData.locationLongitude) *
+            (isTrackmate ? 1000000 : 1),
           timestamp: responseData.lastUpdatedTime,
           vcu_id: responseData.imeino,
           bms_id: responseData.bmsId,
