@@ -1,8 +1,9 @@
 import { Elysia } from "elysia";
 import { cors } from "@elysiajs/cors";
 import { createPinoLogger } from "@bogeychan/elysia-logger";
-import { createClient } from "@clickhouse/client";
+import { DuckDBConnection } from "@duckdb/node-api";
 import { Tile38 } from "@iwpnd/tile38-ts";
+import { query as chQuery } from "@lithdew/chdb-bun";
 import {
   type BatteryInfoResponse,
   type VehicleInfoResponse,
@@ -23,10 +24,11 @@ const TTL = 1000 * 60 * 30; // 30 min
 
 if (
   !process.env.VERIFICATION_CODE ||
-  !process.env.DB_URL ||
-  !process.env.DB_AUTH_USERNAME ||
-  !process.env.DB_AUTH_PASSWORD ||
-  !process.env.DB_NAME ||
+  !process.env.ICEBERG_S3_TABLE_PATH ||
+  !process.env.S3_VEHICLE_MAPPING_TABLE_PATH ||
+  !process.env.AWS_ACCESS_KEY_ID||
+  !process.env.AWS_SECRET_ACCESS_KEY||
+  !process.env.CSV_PATH ||
   !process.env.GEO_INDEXER_PATH ||
   !process.env.GEO_INDEXER_PASSWORD ||
   !process.env.IOT_BACKEND_ENDPOINT ||
@@ -45,13 +47,8 @@ const app = new Elysia();
 
 // ⍿ middlewares
 app.use(cors()).use(log.into());
-
-const clickhouse = createClient({
-  url: process.env.DB_URL,
-  username: process.env.DB_AUTH_USERNAME,
-  password: process.env.DB_AUTH_PASSWORD,
-  database: process.env.DB_NAME,
-});
+ 
+const duckdb = await DuckDBConnection.create();
 
 const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
   password: process.env.GEO_INDEXER_PASSWORD,
@@ -72,64 +69,141 @@ const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
     set.status = 403;
     return;
   });
-
+ 
   app.get(
-    "/defaulters",
-    async ({ query }) => {
-      const { country } = query;
-      if (cache[country] && cache[country].timestamp + TTL > Date.now()) {
-        return { data: cache[country].data };
-      } else {
-        const results = await clickhouse.query({
-          query: `SELECT fleet_vehicle_number AS vrn, device_nc_val AS vcuId, driver_nc_name AS driverName, driver_nc_phone AS driverPhoneNumber, default_no_of_days AS defaultDays, bill_day AS billDay FROM ( SELECT fleet_vehicle_number, device_nc_val, driver_nc_name, driver_nc_phone, default_no_of_days, bill_day, defaulteras, ROW_NUMBER() OVER (PARTITION BY fleet_vehicle_number, country_code ORDER BY bill_day DESC) AS row_num FROM billings_defaulter JOIN vehicle_number_mapping ON billings_defaulter.fleet_vehicle_number = vehicle_number_mapping.vehicle_number WHERE country_code = {country_code:String} ) AS latest_bills WHERE row_num = 1 AND defaulteras = 'Y' ORDER BY bill_day DESC, default_no_of_days;`,
-          query_params: {
-            offset: 0,
-            defaulteras: "Y",
-            country_code: country,
-          },
-          format: "JSONEachRow",
-        });
-        const rows = await results.json();
-        cache[country] = { data: rows, timestamp: Date.now() };
-        return { data: rows };
-      }
+  "/defaulters",
+      async ({ query,set }) => {
+        const { country } = query;
+    
+        if (cache[country] && cache[country].timestamp + TTL > Date.now()) {
+          return { data: cache[country].data };
+        }
+    
+        try {
+    
+          const sql = `
+           WITH bill AS (
+             SELECT *
+             FROM icebergS3(
+               '${process.env.ICEBERG_S3_TABLE_PATH}',
+               '${process.env.AWS_ACCESS_KEY_ID}',
+               '${process.env.AWS_SECRET_ACCESS_KEY}'
+             )
+             WHERE country_code = '${country}'
+           ),
+           veh AS (
+             SELECT *
+             FROM s3(
+               '${process.env.S3_VEHICLE_MAPPING_TABLE_PATH}',
+               '${process.env.AWS_ACCESS_KEY_ID}',
+               '${process.env.AWS_SECRET_ACCESS_KEY}',
+               'Parquet'
+             )
+           )
+           
+           SELECT 
+             bill.fleet_vehicle_number AS vrn,
+             veh.device_nc_val AS vcuId,
+             bill.driver_nc_name AS driverName,
+             bill.driver_nc_phone AS driverPhoneNumber,
+             bill.default_no_of_days AS defaultDays,
+             bill.bill_day AS billDay
+           FROM (
+             SELECT
+               *,
+               ROW_NUMBER() OVER (
+                 PARTITION BY fleet_vehicle_number
+                 ORDER BY bill_day DESC
+               ) AS row_num
+             FROM bill
+           ) bill
+           LEFT JOIN veh
+             ON bill.fleet_vehicle_number = veh.vehicle_number
+           WHERE bill.row_num = 1
+             AND bill.defaulteras = 'Y'
+           ORDER BY bill.bill_day DESC, bill.default_no_of_days;
+           `;
+
+          const result = chQuery(sql, "JSON");
+          const rows = JSON.parse(result.data).data
+
+          cache[country] = { data: rows, timestamp: Date.now() };
+    
+          return { data: rows };
+
+        } catch (error:any) {
+          console.error("SQL ERROR:", error.message || error);
+          set.status = 500;
+          return { error: error.message || "IcebergS3 query failed" };
+        }
+
     },
     { query: tQueryDefaultersList }
   );
 
   app.get(
     "/defaulters/location/parking/:vrn",
-    async ({ params, set }) => {
-      const { vrn } = params;
-      const results = await clickhouse.query({
-        query: `SELECT centroid_latitude AS lat, centroid_longitude AS lon, latest_time AS timestamp FROM file('/var/lib/clickhouse/user_files/maps/home-location/*.csv', CSVWithNames) WHERE vehicle_number = {vrn:String}`,
-        query_params: { vrn: vrn },
-        format: "JSONEachRow",
-      });
-      //
-      const rows = await results.json();
-      //
-      return { data: rows };
+    async ({params,set}) => {
+
+      const {vrn} = params;
+      const csvPath = `${process.env.CSV_PATH}/home-location/*.csv`;
+
+      const query = 
+        `SELECT 
+            centroid_latitude As lat,
+            centroid_longitude As lon,
+            latest_time As timestamp
+         FROM read_csv_auto(
+            '${csvPath}', 
+            HEADER=TRUE, 
+            ALL_VARCHAR=TRUE, 
+            STRICT_MODE=FALSE,
+            NULL_PADDING=TRUE,
+            IGNORE_ERRORS=TRUE
+         )
+         WHERE vehicle_number = ?
+        `;
+
+      const result = await duckdb.run(query, [vrn]);
+
+      const rows = await result.getRowObjectsJS();
+      // console.log("result:",rows)
+
+      return {data: rows};
     },
-    { params: tParamsDefaultersLocationFrequent }
-  );
+    {params: tParamsDefaultersLocationFrequent}
+  )
 
   app.get(
     "/defaulters/location/frequent/:vrn",
-    async ({ params, set }) => {
-      const { vrn } = params;
-      const results = await clickhouse.query({
-        query: `SELECT centroid_latitude AS lat, centroid_longitude AS lon, latest_time AS timestamp FROM file('/var/lib/clickhouse/user_files/maps/parking-location/*.csv', CSVWithNames) WHERE vehicle_number = {vrn:String}`,
-        query_params: { vrn: vrn },
-        format: "JSONEachRow",
-      });
-      //
-      const rows = await results.json();
-      //
-      return { data: rows };
+    async ({params,set}) => {
+
+      const {vrn} = params;
+      const csvPath = `${process.env.CSV_PATH}/parking-location/*.csv`;
+
+      const query = 
+        `SELECT 
+            centroid_latitude As lat,
+            centroid_longitude As lon,
+            latest_time As timestamp
+         FROM read_csv_auto(
+            '${csvPath}', 
+            HEADER=TRUE, 
+            ALL_VARCHAR=TRUE, 
+            STRICT_MODE=FALSE,
+            NULL_PADDING=TRUE,
+            IGNORE_ERRORS=TRUE
+         )
+         WHERE vehicle_number = ?
+        `;
+
+      const result = await duckdb.run(query, [vrn]);
+      const rows = await result.getRowObjectsJS();
+
+      return {data: rows};
     },
-    { params: tParamsDefaultersLocationParking }
-  );
+    {params: tParamsDefaultersLocationFrequent}
+  )
 
   app.get(
     "/defaulters/location/live/:vrn",
