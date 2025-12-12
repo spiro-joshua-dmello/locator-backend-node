@@ -1,9 +1,8 @@
 import { Elysia } from "elysia";
 import { cors } from "@elysiajs/cors";
 import { createPinoLogger } from "@bogeychan/elysia-logger";
-import { DuckDBConnection } from "@duckdb/node-api";
 import { Tile38 } from "@iwpnd/tile38-ts";
-import { query as chQuery } from "@lithdew/chdb-bun";
+import { Connection  } from "@lithdew/chdb-bun";
 import {
   type BatteryInfoResponse,
   type VehicleInfoResponse,
@@ -24,10 +23,10 @@ const TTL = 1000 * 60 * 30; // 30 min
 
 if (
   !process.env.VERIFICATION_CODE ||
-  !process.env.ICEBERG_S3_TABLE_PATH ||
-  !process.env.S3_VEHICLE_MAPPING_TABLE_PATH ||
-  !process.env.AWS_ACCESS_KEY_ID||
-  !process.env.AWS_SECRET_ACCESS_KEY||
+  !process.env.AWS_ICEBERGS3_DEFAULTER_TABLE_PATH ||
+  !process.env.AWS_S3_VEHICLE_MAPPING_TABLE_PATH ||
+  !process.env.AWS_S3_TABLE_ACCESS_KEY_ID||
+  !process.env.AWS_S3_TABLE_SECRET_ACCESS_KEY||
   !process.env.CSV_PATH ||
   !process.env.GEO_INDEXER_PATH ||
   !process.env.GEO_INDEXER_PASSWORD ||
@@ -48,7 +47,7 @@ const app = new Elysia();
 // ⍿ middlewares
 app.use(cors()).use(log.into());
  
-const duckdb = await DuckDBConnection.create();
+const chdb = new Connection(":memory:"); 
 
 const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
   password: process.env.GEO_INDEXER_PASSWORD,
@@ -81,50 +80,9 @@ const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
     
         try {
     
-          const sql = `
-           WITH bill AS (
-             SELECT *
-             FROM icebergS3(
-               '${process.env.ICEBERG_S3_TABLE_PATH}',
-               '${process.env.AWS_ACCESS_KEY_ID}',
-               '${process.env.AWS_SECRET_ACCESS_KEY}'
-             )
-             WHERE country_code = '${country}'
-           ),
-           veh AS (
-             SELECT *
-             FROM s3(
-               '${process.env.S3_VEHICLE_MAPPING_TABLE_PATH}',
-               '${process.env.AWS_ACCESS_KEY_ID}',
-               '${process.env.AWS_SECRET_ACCESS_KEY}',
-               'Parquet'
-             )
-           )
-           
-           SELECT 
-             bill.fleet_vehicle_number AS vrn,
-             veh.device_nc_val AS vcuId,
-             bill.driver_nc_name AS driverName,
-             bill.driver_nc_phone AS driverPhoneNumber,
-             bill.default_no_of_days AS defaultDays,
-             bill.bill_day AS billDay
-           FROM (
-             SELECT
-               *,
-               ROW_NUMBER() OVER (
-                 PARTITION BY fleet_vehicle_number
-                 ORDER BY bill_day DESC
-               ) AS row_num
-             FROM bill
-           ) bill
-           LEFT JOIN veh
-             ON bill.fleet_vehicle_number = veh.vehicle_number
-           WHERE bill.row_num = 1
-             AND bill.defaulteras = 'Y'
-           ORDER BY bill.bill_day DESC, bill.default_no_of_days;
-           `;
+          const sql = `WITH bill AS (SELECT * FROM icebergS3('${process.env.AWS_ICEBERGS3_DEFAULTER_TABLE_PATH}','${process.env.AWS_S3_TABLE_ACCESS_KEY_ID}','${process.env.AWS_S3_TABLE_SECRET_ACCESS_KEY}') WHERE country_code = '${country}'), veh AS (SELECT * FROM s3('${process.env.AWS_S3_VEHICLE_MAPPING_TABLE_PATH}','${process.env.AWS_S3_TABLE_ACCESS_KEY_ID}','${process.env.AWS_S3_TABLE_SECRET_ACCESS_KEY}','Parquet')) SELECT bill.fleet_vehicle_number AS vrn, veh.device_nc_val AS vcuId, bill.driver_nc_name AS driverName, bill.driver_nc_phone AS driverPhoneNumber, bill.default_no_of_days AS defaultDays, bill.bill_day AS billDay FROM (SELECT *, ROW_NUMBER() OVER ( PARTITION BY fleet_vehicle_number ORDER BY bill_day DESC) AS row_num FROM bill) bill LEFT JOIN veh ON bill.fleet_vehicle_number = veh.vehicle_number WHERE bill.row_num = 1 AND bill.defaulteras = 'Y' ORDER BY bill.bill_day DESC, bill.default_no_of_days;`;
 
-          const result = chQuery(sql, "JSON");
+          const result = chdb.query(sql, "JSON");
           const rows = JSON.parse(result.data).data
 
           cache[country] = { data: rows, timestamp: Date.now() };
@@ -148,30 +106,14 @@ const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
       const {vrn} = params;
       const csvPath = `${process.env.CSV_PATH}/home-location/*.csv`;
 
-      const query = 
-        `SELECT 
-            centroid_latitude As lat,
-            centroid_longitude As lon,
-            latest_time As timestamp
-         FROM read_csv_auto(
-            '${csvPath}', 
-            HEADER=TRUE, 
-            ALL_VARCHAR=TRUE, 
-            STRICT_MODE=FALSE,
-            NULL_PADDING=TRUE,
-            IGNORE_ERRORS=TRUE
-         )
-         WHERE vehicle_number = ?
-        `;
+      const query = `SELECT centroid_latitude As lat,centroid_longitude As lon,latest_time As timestamp FROM file('${csvPath}', 'CSVWithNames') WHERE vehicle_number = '${vrn}'`;
 
-      const result = await duckdb.run(query, [vrn]);
-
-      const rows = await result.getRowObjectsJS();
-      // console.log("result:",rows)
+      const result = chdb.query(query, "JSON");
+      const rows = JSON.parse(result.data).data;
 
       return {data: rows};
     },
-    {params: tParamsDefaultersLocationFrequent}
+    {params: tParamsDefaultersLocationParking}
   )
 
   app.get(
@@ -181,24 +123,10 @@ const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
       const {vrn} = params;
       const csvPath = `${process.env.CSV_PATH}/parking-location/*.csv`;
 
-      const query = 
-        `SELECT 
-            centroid_latitude As lat,
-            centroid_longitude As lon,
-            latest_time As timestamp
-         FROM read_csv_auto(
-            '${csvPath}', 
-            HEADER=TRUE, 
-            ALL_VARCHAR=TRUE, 
-            STRICT_MODE=FALSE,
-            NULL_PADDING=TRUE,
-            IGNORE_ERRORS=TRUE
-         )
-         WHERE vehicle_number = ?
-        `;
+      const query = `SELECT centroid_latitude As lat,centroid_longitude As lon,latest_time As timestamp FROM file('${csvPath}', 'CSVWithNames') WHERE vehicle_number = '${vrn}'`;
 
-      const result = await duckdb.run(query, [vrn]);
-      const rows = await result.getRowObjectsJS();
+      const result = chdb.query(query, "JSON");
+      const rows = JSON.parse(result.data).data;
 
       return {data: rows};
     },
