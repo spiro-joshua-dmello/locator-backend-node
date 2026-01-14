@@ -204,7 +204,6 @@ const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
         const { data: responseData } = await iotClient.get<VehicleInfoResponse>(
           `/api/v1/postgresql/vehicles/vehicleInfoById/${params.id}`
         );
-        console.log({ responseData });
         const isTrackmate = responseData.iotDeviceType === "TRAKMATE";
         const data = {
           lat:
