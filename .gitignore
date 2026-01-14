@@ -23,5 +23,8 @@ yarn-error.log*
 .env.test.local
 .env.production.local
 
+# local csv files
+data/*
+
 package-lock.json
 **/*.bun
