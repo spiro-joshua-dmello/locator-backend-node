@@ -2,7 +2,7 @@ import { Elysia } from "elysia";
 import { cors } from "@elysiajs/cors";
 import { createPinoLogger } from "@bogeychan/elysia-logger";
 import { Tile38 } from "@iwpnd/tile38-ts";
-import { Connection  } from "@lithdew/chdb-bun";
+import { Connection } from "@lithdew/chdb-bun";
 import {
   type BatteryInfoResponse,
   type VehicleInfoResponse,
@@ -25,9 +25,9 @@ if (
   !process.env.VERIFICATION_CODE ||
   !process.env.AWS_ICEBERGS3_DEFAULTER_TABLE_PATH ||
   !process.env.AWS_S3_VEHICLE_MAPPING_TABLE_PATH ||
-  !process.env.AWS_S3_TABLE_ACCESS_KEY_ID||
-  !process.env.AWS_S3_TABLE_SECRET_ACCESS_KEY||
-  !process.env.CSV_PATH ||
+  !process.env.AWS_S3_TABLE_ACCESS_KEY_ID ||
+  !process.env.AWS_S3_TABLE_SECRET_ACCESS_KEY ||
+  !process.env.DATAFILES_CSV_PATH ||
   !process.env.GEO_INDEXER_PATH ||
   !process.env.GEO_INDEXER_PASSWORD ||
   !process.env.IOT_BACKEND_ENDPOINT ||
@@ -46,8 +46,8 @@ const app = new Elysia();
 
 // ⍿ middlewares
 app.use(cors()).use(log.into());
- 
-const chdb = new Connection(":memory:"); 
+
+const chdb = new Connection(":memory:");
 
 const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
   password: process.env.GEO_INDEXER_PASSWORD,
@@ -68,70 +68,68 @@ const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
     set.status = 403;
     return;
   });
- 
+
   app.get(
-  "/defaulters",
-      async ({ query,set }) => {
-        const { country } = query;
-    
-        if (cache[country] && cache[country].timestamp + TTL > Date.now()) {
-          return { data: cache[country].data };
-        }
-    
-        try {
-    
-          const sql = `WITH bill AS (SELECT * FROM icebergS3('${process.env.AWS_ICEBERGS3_DEFAULTER_TABLE_PATH}','${process.env.AWS_S3_TABLE_ACCESS_KEY_ID}','${process.env.AWS_S3_TABLE_SECRET_ACCESS_KEY}') WHERE country_code = '${country}'), veh AS (SELECT * FROM s3('${process.env.AWS_S3_VEHICLE_MAPPING_TABLE_PATH}','${process.env.AWS_S3_TABLE_ACCESS_KEY_ID}','${process.env.AWS_S3_TABLE_SECRET_ACCESS_KEY}','Parquet')) SELECT bill.fleet_vehicle_number AS vrn, veh.device_nc_val AS vcuId, bill.driver_nc_name AS driverName, bill.driver_nc_phone AS driverPhoneNumber, bill.default_no_of_days AS defaultDays, bill.bill_day AS billDay FROM (SELECT *, ROW_NUMBER() OVER ( PARTITION BY fleet_vehicle_number ORDER BY bill_day DESC) AS row_num FROM bill) bill LEFT JOIN veh ON bill.fleet_vehicle_number = veh.vehicle_number WHERE bill.row_num = 1 AND bill.defaulteras = 'Y' ORDER BY bill.bill_day DESC, bill.default_no_of_days;`;
+    "/defaulters",
+    async ({ query, set }) => {
+      const { country } = query;
 
-          const result = chdb.query(sql, "JSON");
-          const rows = JSON.parse(result.data).data
+      if (cache[country] && cache[country].timestamp + TTL > Date.now()) {
+        return { data: cache[country].data };
+      }
 
-          cache[country] = { data: rows, timestamp: Date.now() };
-    
-          return { data: rows };
+      try {
+        const sql =
+          country === "UG"
+            ? `WITH bill AS (SELECT * FROM icebergS3('${process.env.AWS_ICEBERGS3_DEFAULTER_TABLE_PATH}','${process.env.AWS_S3_TABLE_ACCESS_KEY_ID}','${process.env.AWS_S3_TABLE_SECRET_ACCESS_KEY}') WHERE country_code = '${country}'), veh AS (SELECT * FROM s3('${process.env.AWS_S3_VEHICLE_MAPPING_TABLE_PATH}','${process.env.AWS_S3_TABLE_ACCESS_KEY_ID}','${process.env.AWS_S3_TABLE_SECRET_ACCESS_KEY}','Parquet')) SELECT bill.fleet_vehicle_number AS vrn, veh.device_nc_val AS vcuId, bill.driver_nc_name AS driverName, bill.driver_nc_phone AS driverPhoneNumber, bill.default_no_of_days AS defaultDays, bill.bill_day AS billDay FROM (SELECT *, ROW_NUMBER() OVER ( PARTITION BY fleet_vehicle_number ORDER BY bill_day DESC) AS row_num FROM bill) bill LEFT JOIN veh ON bill.fleet_vehicle_number = veh.vehicle_number WHERE bill.row_num = 1 AND bill.defaulteras = 'Y' ORDER BY bill.bill_day DESC, bill.default_no_of_days;`
+            : `WITH billings_defaulter AS ( SELECT * FROM icebergS3( '${process.env.AWS_ICEBERGS3_DEFAULTER_TABLE_PATH}', '${process.env.AWS_S3_TABLE_ACCESS_KEY_ID}', '${process.env.AWS_S3_TABLE_SECRET_ACCESS_KEY}' ) WHERE country_code = '${country}' ), vehicle_number_mapping AS ( SELECT * FROM s3( '${process.env.AWS_S3_VEHICLE_MAPPING_TABLE_PATH}', '${process.env.AWS_S3_TABLE_ACCESS_KEY_ID}', '${process.env.AWS_S3_TABLE_SECRET_ACCESS_KEY}', 'Parquet' ) ) SELECT fleet_vehicle_number AS vrn, device_nc_val AS vcuId, driver_nc_name AS driverName, driver_nc_phone AS driverPhoneNumber, default_no_of_days AS defaultDays, bill_day AS billDay FROM ( SELECT *, ROW_NUMBER() OVER ( PARTITION BY fleet_vehicle_number, country_code ORDER BY bill_day DESC ) AS row_num FROM billings_defaulter JOIN vehicle_number_mapping ON billings_defaulter.fleet_vehicle_number = vehicle_number_mapping.vehicle_number ) AS latest_bills WHERE row_num = 1 AND defaulteras = 'Y' ORDER BY bill_day DESC, default_no_of_days;`;
 
-        } catch (error:any) {
-          console.error("SQL ERROR:", error.message || error);
-          set.status = 500;
-          return { error: error.message || "IcebergS3 query failed" };
-        }
+        const result = chdb.query(sql, "JSON");
+        const rows = JSON.parse(result.data).data;
 
+        cache[country] = { data: rows, timestamp: Date.now() };
+
+        return { data: rows };
+      } catch (error: any) {
+        console.error("SQL ERROR:", error.message || error);
+        set.status = 500;
+        return { error: error.message || "IcebergS3 query failed" };
+      }
     },
     { query: tQueryDefaultersList }
   );
 
   app.get(
     "/defaulters/location/parking/:vrn",
-    async ({params,set}) => {
-
-      const {vrn} = params;
-      const csvPath = `${process.env.CSV_PATH}/home-location/*.csv`;
+    async ({ params, set }) => {
+      const { vrn } = params;
+      const csvPath = `${process.env.DATAFILES_CSV_PATH}/home-location/*.csv`;
 
       const query = `SELECT centroid_latitude As lat,centroid_longitude As lon,latest_time As timestamp FROM file('${csvPath}', 'CSVWithNames') WHERE vehicle_number = '${vrn}'`;
 
       const result = chdb.query(query, "JSON");
       const rows = JSON.parse(result.data).data;
 
-      return {data: rows};
+      return { data: rows };
     },
-    {params: tParamsDefaultersLocationParking}
-  )
+    { params: tParamsDefaultersLocationParking }
+  );
 
   app.get(
     "/defaulters/location/frequent/:vrn",
-    async ({params,set}) => {
-
-      const {vrn} = params;
-      const csvPath = `${process.env.CSV_PATH}/parking-location/*.csv`;
+    async ({ params, set }) => {
+      const { vrn } = params;
+      const csvPath = `${process.env.DATAFILES_CSV_PATH}/parking-location/*.csv`;
 
       const query = `SELECT centroid_latitude As lat,centroid_longitude As lon,latest_time As timestamp FROM file('${csvPath}', 'CSVWithNames') WHERE vehicle_number = '${vrn}'`;
 
       const result = chdb.query(query, "JSON");
       const rows = JSON.parse(result.data).data;
 
-      return {data: rows};
+      return { data: rows };
     },
-    {params: tParamsDefaultersLocationFrequent}
-  )
+    { params: tParamsDefaultersLocationFrequent }
+  );
 
   app.get(
     "/defaulters/location/live/:vrn",
@@ -206,7 +204,7 @@ const geoIndexerClient = new Tile38(process.env.GEO_INDEXER_PATH, {
         const { data: responseData } = await iotClient.get<VehicleInfoResponse>(
           `/api/v1/postgresql/vehicles/vehicleInfoById/${params.id}`
         );
-        console.log({responseData});
+        console.log({ responseData });
         const isTrackmate = responseData.iotDeviceType === "TRAKMATE";
         const data = {
           lat:
